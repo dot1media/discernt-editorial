@@ -1,6 +1,6 @@
 # Working in this repo
 
-Read `README.md` first — it explains what this app is, its stack, and its
+Read `README.md` first - it explains what this app is, its stack, and its
 environment variables. This is the Discernt newsroom at editorial.dot1.media; note it uses TWO databases (DATABASE_URL for editorial, NEWS_DATABASE_URL for published stories).
 
 ## Conventions that matter here

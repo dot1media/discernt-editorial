@@ -271,9 +271,16 @@ export async function generateFromYouTube(
   return { id, headline: article.title, source: source.name };
 }
 
-export async function runGeneration(opts: { max?: number; only?: string } = {}): Promise<GenerateResult> {
+export async function runGeneration(opts: { max?: number; only?: string; budgetMs?: number } = {}): Promise<GenerateResult> {
   await ensureSchema();
   const max = Math.max(1, Math.min(opts.max ?? 3, 8));
+  // Overall wall-clock budget. Generation tops up thin stories with live
+  // corroboration (network) and calls the model per story, so a run can take
+  // minutes. The budget keeps a run from overrunning the function's time limit:
+  // corroboration is skipped when time is short, and the loop stops cleanly
+  // rather than being killed mid-write. Generous by default; callers can lower it.
+  const budgetMs = Math.max(30000, opts.budgetMs ?? 270000);
+  const deadline = Date.now() + budgetMs;
   // When the newsroom asks for one topic specifically, this run reaches for that
   // topic only, overriding the usual balance across enabled topics.
   const only: NewsCategory | null = NEWS_CATEGORIES.includes(opts.only as NewsCategory)
@@ -304,14 +311,17 @@ export async function runGeneration(opts: { max?: number; only?: string } = {}):
   };
 
   const feeds = getFeeds().filter((f) => f.enabled);
-  // Gather candidate items across feeds.
+  // Gather candidate items across feeds in parallel. Fetching sequentially made a
+  // run wait out every feed's latency end to end; settling them together keeps a
+  // slow or dead feed from holding up the rest (each failure is still recorded).
   const candidates: SourceMember[] = [];
-  for (const source of feeds) {
-    try {
-      const items = await fetchFeed(source.url);
-      for (const item of items.slice(0, 8)) candidates.push({ item, source });
-    } catch (e: any) {
-      result.errors.push(`feed ${source.name}: ${e.message || e}`);
+  const fetched = await Promise.allSettled(feeds.map((source) => fetchFeed(source.url)));
+  for (let i = 0; i < fetched.length; i++) {
+    const outcome = fetched[i];
+    if (outcome.status === "fulfilled") {
+      for (const item of outcome.value.slice(0, 8)) candidates.push({ item, source: feeds[i] });
+    } else {
+      result.errors.push(`feed ${feeds[i].name}: ${outcome.reason?.message || outcome.reason}`);
     }
   }
 
@@ -384,6 +394,7 @@ export async function runGeneration(opts: { max?: number; only?: string } = {}):
 
   for (const cl of order) {
     if (result.generated >= max) break;
+    if (Date.now() > deadline) { result.errors.push("time budget reached; stopping before more stories"); break; }
     result.considered += 1;
     try {
       const perOutlet = dedupeByOutlet(cl.members); // one member per outlet, best outlet first
@@ -400,7 +411,9 @@ export async function runGeneration(opts: { max?: number; only?: string } = {}):
       // several outlets rather than one. Best-effort: on any failure the story
       // is still written from the outlets we already have.
       let members = perOutlet;
-      if (members.length < MIN_SOURCES) {
+      // Only reach out for corroboration when there is comfortable time left; a
+      // tight run writes from the outlets already in hand rather than risk the clock.
+      if (members.length < MIN_SOURCES && Date.now() < deadline - 20000) {
         try {
           const have = new Set(members.map((m) => m.source.name));
           const extra = await corroborate(members[0], have, { want: MIN_SOURCES - members.length });

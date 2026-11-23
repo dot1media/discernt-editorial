@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { requireCapability } from "@/lib/session";
 import { audit } from "@/lib/schema";
 import { readJson } from "@/lib/api";
@@ -23,7 +23,23 @@ export async function POST(request: Request) {
   const b = await readJson(request).catch(() => ({}));
   const max = Number(b.max) || 3;
   const only = typeof b.only === "string" && b.only ? b.only : undefined;
-  const result = await runGeneration({ max, only });
-  await audit(account.email, "ai.generate", "ai", "desk", { generated: result.generated, considered: result.considered, only: only || "all" });
-  return NextResponse.json(result);
+
+  // Generation calls the model per story and tops up thin stories with live
+  // corroboration, so a run can take minutes. Awaiting the whole run here made the
+  // browser wait on a multi-minute request, which the platform edge drops as a
+  // failed fetch (the desk saw "load failed"). Instead we start the run in the
+  // background and return at once; drafts land in the newsroom as they are written
+  // and the desk polls the drafts list for them. Cron keeps its own synchronous path.
+  after(async () => {
+    try {
+      const result = await runGeneration({ max, only });
+      await audit(account.email, "ai.generate", "ai", "desk", {
+        generated: result.generated, considered: result.considered,
+        skipped: result.skipped, failed: result.failed, only: only || "all",
+      });
+    } catch (e: any) {
+      await audit(account.email, "ai.generate.error", "ai", "desk", { error: String(e?.message || e), only: only || "all" }).catch(() => {});
+    }
+  });
+  return NextResponse.json({ started: true, max });
 }

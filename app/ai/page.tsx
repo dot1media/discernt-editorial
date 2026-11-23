@@ -76,9 +76,31 @@ export default function AiDeskPage() {
   async function generate() {
     setRunning(true); setErr(""); setResult(null);
     try {
+      const startCount = drafts.length;
       const r = await api<any>("/api/ai/generate", { method: "POST", body: JSON.stringify({ max, only: only || undefined }) });
-      setResult(r);
-      await load();
+      if (r?.started) {
+        // The run writes in the background now (a long synchronous request got
+        // dropped by the edge). Watch the drafts list and bring new ones in as
+        // they land, instead of waiting on one multi-minute request.
+        setResult({ started: true, max: r.max || max });
+        const target = r.max || max;
+        const deadline = Date.now() + 4 * 60 * 1000;
+        let prev = startCount, lastChange = Date.now();
+        while (Date.now() < deadline) {
+          await new Promise((res) => setTimeout(res, 5000));
+          try {
+            const d = await api<{ drafts: any[] }>("/api/ai/drafts");
+            setDrafts(d.drafts || []); setLoaded(true);
+            const n = d.drafts?.length || 0;
+            if (n !== prev) { prev = n; lastChange = Date.now(); }
+            if (n - startCount >= target) break;               // got everything asked for
+            if (n > startCount && Date.now() - lastChange > 60000) break; // quiet after some landed → done
+          } catch { /* keep watching */ }
+        }
+      } else {
+        setResult(r);
+        await load();
+      }
     } catch (e: any) { setErr(e.message || "Generation failed."); }
     finally { setRunning(false); }
   }
@@ -223,13 +245,19 @@ export default function AiDeskPage() {
 
       {can("media.upload") && <LensReelStudio />}
 
-      {running && <div className="card pad tiny muted" style={{ marginBottom: 14 }}>Pulling the wire and writing drafts. This can take a minute or two; each story is a two-pass write and score.</div>}
+      {running && <div className="card pad tiny muted" style={{ marginBottom: 14 }}>Pulling the wire and writing drafts in the background. This can take a minute or two; each story is a two-pass write and score, and new drafts appear below as they land.</div>}
       {err && <div className="card pad" style={{ marginBottom: 14, color: "#ffb4b4" }}>{err}</div>}
-      {result && (
+      {result && !result.started && (
         <div className="card pad" style={{ marginBottom: 14 }}>
           <div className="mini" style={{ marginBottom: 6 }}>LAST RUN</div>
           <div className="tiny">Considered {result.considered} · generated {result.generated} · skipped {result.skipped} · failed {result.failed}</div>
           {result.errors?.length > 0 && <div className="tiny muted" style={{ marginTop: 6 }}>{result.errors.slice(0, 4).join(" · ")}</div>}
+        </div>
+      )}
+      {result?.started && !running && (
+        <div className="card pad" style={{ marginBottom: 14 }}>
+          <div className="mini" style={{ marginBottom: 6 }}>LAST RUN</div>
+          <div className="tiny">Run started in the background. New drafts are shown below; the wire keeps writing for a short while even after this note.</div>
         </div>
       )}
 

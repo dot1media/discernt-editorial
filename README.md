@@ -135,3 +135,22 @@ Standards, corrections, ownership, advertising, and contact are edited here but 
 **news.dot1.media** so the public never touches the editorial domain. `/api/public/policy/[slug]`
 exposes the content read-only; the news backend renders it. Editorial `/policy/*` URLs redirect to
 their news equivalents.
+
+
+## In the Dot One Media ecosystem
+
+This repository is one of six that make up the Dot One Media suite. They are
+separate Next.js / Expo apps that share conventions, a signed `dot1_admin`
+session cookie on `.dot1.media`, and Neon Postgres. Each deploys to Vercel on a
+push to `main`.
+
+| Repository | What it is | Lives at |
+|---|---|---|
+| `dot-1-site` | Dot One Media marketing site (static) | dot1.media |
+| `dot-1-portal` | Client portal — bookings, quotes, invoices, media review | portal.dot1.media |
+| `dot-1-assets` | Equipment and software inventory / lifecycle tracking | assets.dot1.media |
+| `dot-1-editorial` | Discernt newsroom — report, verify, score, publish | editorial.dot1.media |
+| `dot-1-news` | Discernt app (iOS / Android / web) + Hono/tRPC backend | App Store / Expo |
+| `dot-1-news-site` | Discernt public news website | discernt.dot1.media |
+
+Commits that trigger a deploy are authored as `contact@dot1.media`.

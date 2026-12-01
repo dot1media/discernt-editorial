@@ -5,6 +5,7 @@ import { requireCapability } from "@/lib/session";
 import { readJson, slugify } from "@/lib/api";
 import { snapshotIfChanging } from "@/lib/revisions";
 import { deleteArticle } from "@/lib/newsArchive";
+import { syncHeroImageToNews } from "@/lib/publish";
 
 export const runtime = "nodejs";
 
@@ -75,7 +76,21 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     WHERE id = ${id}`;
 
   await audit(account.email, "story.edit", "story", id, { fields: Object.keys(b) });
-  return NextResponse.json({ ok: true });
+
+  // If the hero image, or the branded-image (rights-restricted) box, changed on a
+  // story that is already published, push just that change to the live news row so
+  // the website and app reflect it immediately. Other content edits still wait for a
+  // re-publish, so an in-progress rewrite never leaks onto the live article.
+  let pushedLive = false;
+  const imageKeys = ["heroImage", "heroImageRightsRestricted", "heroImageCredit", "heroImageIllustrative", "heroImageAlt"];
+  if (imageKeys.some((k) => k in b)) {
+    try {
+      const rows = await sql`SELECT * FROM stories WHERE id = ${id} LIMIT 1`;
+      if (rows[0]?.news_story_id) pushedLive = await syncHeroImageToNews(rows[0] as any);
+    } catch { /* best effort; a later re-publish carries the change */ }
+  }
+
+  return NextResponse.json({ ok: true, pushedLive });
 }
 
 // Delete a story everywhere. If the story was published, its live copy in

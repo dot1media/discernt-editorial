@@ -1,4 +1,4 @@
-import { newsSql, assertNewsConfigured } from "@/lib/db";
+import { newsSql, assertNewsConfigured, newsConfigured } from "@/lib/db";
 import { IndicatorScores, computeIndexTotals, normalizeIndicators } from "@/lib/scoring";
 import crypto from "crypto";
 
@@ -38,6 +38,29 @@ export interface EditorialStoryRow {
 // image. Served from the news site. Reused across any story with the same issue.
 const BRAND_FALLBACK_IMAGE = "https://discernt.dot1.media/story-fallback.png";
 
+// The single source of truth for what hero image a story shows once published.
+// When the editor marks the source image rights-restricted (the "brand image"
+// box), the published article shows the branded placeholder credited to Discernt
+// instead of the source photo. Used by both a full publish and the lightweight
+// live image-sync below, so the two can never drift apart.
+export function heroImageFields(story: Pick<EditorialStoryRow,
+  "hero_image" | "hero_image_rights_restricted" | "hero_image_credit" |
+  "hero_image_illustrative" | "hero_image_alt" | "final_headline" | "working_headline">) {
+  const headline = (story.final_headline || story.working_headline || "").trim();
+  const rightsRestricted = !!story.hero_image_rights_restricted;
+  const sourceImage = (story.hero_image || "").trim() || "https://discernt.dot1.media/placeholder.jpg";
+  const image = rightsRestricted ? BRAND_FALLBACK_IMAGE : sourceImage;
+  const imageCredit = rightsRestricted ? "Discernt" : String(story.hero_image_credit || "").trim();
+  const imageAlt = rightsRestricted
+    ? "Branded Discernt illustration placeholder"
+    : (String(story.hero_image_alt || "").trim() || headline);
+  return {
+    image, imageCredit, imageAlt,
+    imageRightsRestricted: rightsRestricted,
+    imageIllustrative: !!story.hero_image_illustrative,
+  };
+}
+
 const CLASSIFICATION_TO_FORMAT: Record<string, string> = {
   news: "article",
   analysis: "analysis",
@@ -55,20 +78,14 @@ function prepare(story: EditorialStoryRow) {
   // Copyright protection: when an editor marks the source image rights-restricted,
   // publish a branded, resizable placeholder instead and credit it to Discernt.
   // Otherwise keep the source image and carry its credit to the article footer.
-  const rightsRestricted = !!story.hero_image_rights_restricted;
-  const sourceImage = (story.hero_image || "").trim() || "https://discernt.dot1.media/placeholder.jpg";
-  const image = rightsRestricted ? BRAND_FALLBACK_IMAGE : sourceImage;
-  const imageCredit = rightsRestricted ? "Discernt" : String(story.hero_image_credit || "").trim();
-  // Alt text for screen readers; the branded placeholder describes itself.
-  const imageAlt = rightsRestricted
-    ? "Branded Discernt illustration placeholder"
-    : (String(story.hero_image_alt || "").trim() || headline);
+  // Hero image + its credit/alt, with the branded-fallback swap when rights-restricted.
+  const img = heroImageFields(story);
   const ind = normalizeIndicators(story.scores?.indicators || {});
   const totals = computeIndexTotals(ind);
   const wc = wordCount(content);
   const scores = story.scores || {};
   return {
-    headline, summary, content, image,
+    headline, summary, content, image: img.image,
     category: story.category || "world",
     format: CLASSIFICATION_TO_FORMAT[story.classification] || "article",
     wc, readMin: Math.max(1, Math.round(wc / 200)),
@@ -80,12 +97,12 @@ function prepare(story: EditorialStoryRow) {
     scoreNotes: JSON.stringify(scores.indexNotes || {}),
     instrumentVersion: String(scores.instrumentVersion || "3.0"),
     // Source + image attribution for the article footer.
-    imageCredit,
-    imageAlt,
-    imageRightsRestricted: rightsRestricted,
+    imageCredit: img.imageCredit,
+    imageAlt: img.imageAlt,
+    imageRightsRestricted: img.imageRightsRestricted,
     // When the editor marks the hero as illustrative, the readers show an
     // "Illustration" label so stock is never read as documentary.
-    imageIllustrative: !!story.hero_image_illustrative,
+    imageIllustrative: img.imageIllustrative,
     sourceUrl: String(story.source_url || "").trim().slice(0, 1000),
     sourceName: String(story.source_name || "").trim().slice(0, 200),
     citations: normalizeCitations(story.citations),
@@ -226,6 +243,24 @@ export async function publishToNews(
       ${p.sourceUrl}, ${p.sourceName}, ${JSON.stringify(p.citations)}::jsonb, ${p.imageCredit}, ${p.imageRightsRestricted}, ${p.imageIllustrative}, ${p.imageAlt}
     )`;
   return { newsStoryId: newsId, totalScore: total };
+}
+
+// Push ONLY the hero-image fields of an already-published story to its live news
+// row, so toggling the branded-image (rights-restricted) box or swapping the photo
+// updates the website and app immediately, without a full re-publish that would also
+// touch scores, status, or verification. Mirrors the verification route's live push.
+// Returns true when a live row was updated. Best-effort: safe to call when the news
+// DB is unconfigured or the story was never published (returns false).
+export async function syncHeroImageToNews(story: EditorialStoryRow): Promise<boolean> {
+  if (!story.news_story_id || !newsConfigured() || !newsSql) return false;
+  await ensureScoreMetaColumns();
+  const f = heroImageFields(story);
+  await newsSql`UPDATE news_stories SET
+    image = ${f.image}, image_credit = ${f.imageCredit}, image_alt = ${f.imageAlt},
+    image_rights_restricted = ${f.imageRightsRestricted}, image_illustrative = ${f.imageIllustrative},
+    updated_at = now()
+    WHERE id = ${story.news_story_id}`;
+  return true;
 }
 
 // ---- Sourced media (AI desk: find/add for the Lens and Reel) ------------------------------------

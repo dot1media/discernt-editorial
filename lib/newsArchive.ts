@@ -71,6 +71,20 @@ export async function setArticleOrder(ids: string[]) {
   }
 }
 
+/** Clear the manual edition order entirely. Every article's display_order is
+ *  set back to NULL, so the app feed and the news site fall back to
+ *  most-recently-published order, and newly published stories lead on their
+ *  own without anyone re-arranging. Returns the number of articles cleared. */
+export async function clearArticleOrder(): Promise<number> {
+  assertNews();
+  await ensureDisplayOrderColumn();
+  const rows = await newsSql`
+    UPDATE news_stories SET display_order = NULL
+    WHERE display_order IS NOT NULL
+    RETURNING id`;
+  return rows.length;
+}
+
 export async function getArticle(id: string) {
   assertNews();
   const rows = await newsSql`SELECT id, title, summary, content, category, author, image, status, published_at, date FROM news_stories WHERE id = ${id} LIMIT 1`;

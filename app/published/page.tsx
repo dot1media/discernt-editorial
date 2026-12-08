@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import Shell from "@/components/Shell";
 import { api, useMe } from "@/lib/client";
 import { CATEGORIES } from "@/lib/newsroom";
-import { Search, Pencil, Trash2, ExternalLink, X, ArrowUp, ArrowDown, Star, ListOrdered } from "lucide-react";
+import { Search, Pencil, Trash2, ExternalLink, X, ArrowUp, ArrowDown, Star, ListOrdered, RotateCcw } from "lucide-react";
 
 type Tab = "articles" | "photos" | "videos";
 
@@ -82,6 +82,19 @@ export default function PublishedPage() {
       setSavingOrder(false);
     }
   }
+  async function resetOrder() {
+    if (!confirm("Reset the edition to most recently published?\n\nThis clears the manual order and the current lead. New stories will lead on their own as they publish. This goes live now.")) return;
+    setSavingOrder(true); setOrderMsg("");
+    try {
+      await api(`/api/published/order`, { method: "DELETE" });
+      setArranging(false);
+      await load();
+    } catch (e: any) {
+      setOrderMsg(e.message || "Could not reset the order.");
+    } finally {
+      setSavingOrder(false);
+    }
+  }
 
   const videoShareUrl = (id: string) => `https://discernt.dot1.media/v/${encodeURIComponent(id)}`;
   async function copyShare(id: string) {
@@ -124,7 +137,8 @@ export default function PublishedPage() {
                 The top story is the lead and carries the gold dot in the app and on the site. Use the arrows to reorder, or make any story the lead. Save to publish the new order.
               </div>
             </div>
-            <div style={{ display: "flex", gap: 8 }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button className="btn ghost sm" onClick={resetOrder} disabled={savingOrder} title="Clear the manual order and revert to most recently published"><RotateCcw size={13} /> Reset to most recent</button>
               <button className="btn ghost sm" onClick={() => { setArranging(false); setOrderMsg(""); }} disabled={savingOrder}>Cancel</button>
               <button className="btn primary sm" onClick={saveOrder} disabled={savingOrder}>{savingOrder ? "Saving…" : "Save order (goes live)"}</button>
             </div>

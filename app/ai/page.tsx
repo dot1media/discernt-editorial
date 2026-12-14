@@ -77,6 +77,7 @@ export default function AiDeskPage() {
     setRunning(true); setErr(""); setResult(null);
     try {
       const startCount = drafts.length;
+      const startedAt = Date.now();
       const r = await api<any>("/api/ai/generate", { method: "POST", body: JSON.stringify({ max, only: only || undefined }) });
       if (r?.started) {
         // The run writes in the background now (a long synchronous request got
@@ -96,6 +97,24 @@ export default function AiDeskPage() {
             if (n - startCount >= target) break;               // got everything asked for
             if (n > startCount && Date.now() - lastChange > 60000) break; // quiet after some landed → done
           } catch { /* keep watching */ }
+        }
+        // Nothing new landed in the watch window. The run writes in the background,
+        // so any failure (or a run that finished with zero stories) never reached
+        // the fetch above. Read the run's recorded outcome and show the actual
+        // reason instead of leaving the desk with a silent "started" note.
+        if (prev <= startCount) {
+          try {
+            const { run } = await api<{ run: any }>("/api/ai/generate");
+            const fresh = run?.at && new Date(run.at).getTime() >= startedAt - 1000;
+            if (fresh && run.status === "error") {
+              setErr(`Generation failed: ${run.error || "unknown error"}.`);
+            } else if (fresh) {
+              const why = run.errors?.length ? ` First issue: ${run.errors[0]}` : "";
+              setErr(`The run finished but produced no new stories (considered ${run.considered}, failed ${run.failed}, skipped ${run.skipped}).${why}`);
+            } else {
+              setErr("No new stories have landed yet. The run may still be writing in the background, or it stopped early. Check back shortly, and if it stays empty, run it again.");
+            }
+          } catch { /* leave the started note as-is */ }
         }
       } else {
         setResult(r);

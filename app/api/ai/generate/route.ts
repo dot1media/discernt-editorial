@@ -1,6 +1,7 @@
 import { NextResponse, after } from "next/server";
 import { requireCapability } from "@/lib/session";
 import { audit } from "@/lib/schema";
+import { sql } from "@/lib/db";
 import { readJson } from "@/lib/api";
 import { runGeneration } from "@/lib/ai/run";
 
@@ -36,10 +37,46 @@ export async function POST(request: Request) {
       await audit(account.email, "ai.generate", "ai", "desk", {
         generated: result.generated, considered: result.considered,
         skipped: result.skipped, failed: result.failed, only: only || "all",
+        // Carry the per-item reasons (feed, model, insert failures) so the desk
+        // can show WHY a run came back with no stories, not just a zero count.
+        errors: (result.errors || []).slice(0, 5),
       });
     } catch (e: any) {
       await audit(account.email, "ai.generate.error", "ai", "desk", { error: String(e?.message || e), only: only || "all" }).catch(() => {});
     }
   });
   return NextResponse.json({ started: true, max });
+}
+
+// The run writes in the background, so a failure (or a run that produced nothing)
+// never reaches the browser's fetch. The desk reads the latest run's outcome here
+// once its draft-polling comes up empty, so the newsroom sees the actual reason
+// instead of silence. Reads the last generation entry from the audit log.
+export async function GET() {
+  const gate = await requireCapability("story.create");
+  if ("response" in gate) return gate.response;
+  try {
+    const rows = await sql`
+      SELECT action, detail, created_at FROM audit_log
+      WHERE action IN ('ai.generate', 'ai.generate.error')
+      ORDER BY created_at DESC LIMIT 1`;
+    if (!rows.length) return NextResponse.json({ run: null });
+    const r = rows[0] as { action: string; detail: any; created_at: string };
+    const detail = r.detail || {};
+    return NextResponse.json({
+      run: {
+        status: r.action === "ai.generate.error" ? "error" : "done",
+        at: r.created_at,
+        generated: detail.generated ?? 0,
+        considered: detail.considered ?? 0,
+        skipped: detail.skipped ?? 0,
+        failed: detail.failed ?? 0,
+        only: detail.only || "all",
+        error: detail.error || null,
+        errors: Array.isArray(detail.errors) ? detail.errors : [],
+      },
+    });
+  } catch (e: any) {
+    return NextResponse.json({ run: null, error: String(e?.message || e) });
+  }
 }
